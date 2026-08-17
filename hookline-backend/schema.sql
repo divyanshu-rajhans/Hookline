@@ -6,6 +6,7 @@ create table if not exists jobs (
   id uuid primary key,
   youtube_url text not null,
   status text not null default 'queued',
+  quality text not null default '720p',
   title text,
   transcript jsonb,
   clips jsonb,

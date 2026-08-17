@@ -54,6 +54,7 @@ app.add_middleware(
 
 class CreateJobRequest(BaseModel):
     youtube_url: str
+    quality: str = "720p"  # one of: 360p, 480p, 720p, 1080p, best
 
 
 class CreateJobResponse(BaseModel):
@@ -79,7 +80,7 @@ async def create_job(
         {"youtube_url": body.youtube_url},
     )
 
-    background_tasks.add_task(process_job, job_id, body.youtube_url)
+    background_tasks.add_task(process_job, job_id, body.youtube_url, body.quality)
 
     return CreateJobResponse(job_id=job_id)
 
@@ -103,7 +104,7 @@ async def get_job(job_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def process_job(job_id: str, youtube_url: str) -> None:
+def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
     """Run the full Hookline pipeline for a single job.
 
     Runs inside a temporary directory that is cleaned up automatically on exit.
@@ -115,7 +116,7 @@ def process_job(job_id: str, youtube_url: str) -> None:
         try:
             # 1. Download
             save_job_status(job_id, "downloading", {"youtube_url": youtube_url})
-            video_path, audio_path = download_video(youtube_url, tmp)
+            video_path, audio_path = download_video(youtube_url, tmp, quality)
 
             # 2. Transcribe
             save_job_status(job_id, "transcribing", {"youtube_url": youtube_url})
