@@ -144,6 +144,8 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
         return []
 
     raw = response.choices[0].message.content.strip()
+    safe_raw = raw.encode("ascii", "replace").decode("ascii")
+    print(f"[scorer] RAW LLM RESPONSE:\n{safe_raw}\n---")
 
     # Strip any accidental markdown code fences the model might have added.
     raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.MULTILINE)
