@@ -59,13 +59,15 @@ _RETRY_DELAY = 5  # seconds, doubles each attempt
 _TOP_CLIPS_MIN = 3
 _TOP_CLIPS_MAX = 6
 
-# Model IDs confirmed live from groq.models.list() on 2026-08-19.
-# Ordered: best quality first, fast fallback last.
+# Model IDs confirmed live from groq.models.list().
+# Ordered: non-reasoning models first (they don't burn tokens on hidden chain-of-thought),
+# then the reasoning model as a last resort with extra token budget.
 # Excludes: whisper/tts (canopylabs/orpheus-*), safeguard, prompt-guard, allam (Arabic-only).
 _MODELS = [
-    "openai/gpt-oss-120b",   # largest, highest quality
-    "qwen/qwen3.6-27b",      # strong fallback
+    "qwen/qwen3.6-27b",      # standard chat model — full token budget for output
     "groq/compound-mini",    # fast lightweight fallback
+    "openai/gpt-oss-120b",   # reasoning model — uses ~900 tokens on chain-of-thought;
+                             # kept as last resort with increased max_tokens
 ]
 
 
@@ -133,11 +135,20 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
                         {"role": "user", "content": user_message},
                     ],
                     temperature=0.3,
-                    max_tokens=1024,
+                    max_tokens=4096,  # reasoning models burn ~900 tokens on CoT; 4096 gives room
                 )
+                finish_reason = response.choices[0].finish_reason
+                if finish_reason == "length":
+                    # Response was truncated — JSON will be incomplete. Try next model.
+                    print(
+                        f"[scorer] WARNING: model={model_name!r} truncated response "
+                        f"(finish_reason='length'). Discarding and trying next model."
+                    )
+                    response = None
+                    break  # don't retry same model; move to next
                 successful_model = model_name
-                print(f"[scorer] API call SUCCEEDED with model={model_name!r}")
-                break  # success with this model
+                print(f"[scorer] API call SUCCEEDED with model={model_name!r} (finish_reason={finish_reason!r})")
+                break  # success
             except Exception as exc:
                 last_err = exc
                 print(f"[scorer] API call EXCEPTION with model={model_name!r} (attempt {attempt + 1}/{_MAX_RETRIES}): {type(exc).__name__}: {exc}")
@@ -148,14 +159,10 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
         if response is not None:
             break
     else:
-        print(f"[scorer] All models failed for chunk, skipping: {last_err}")
+        print(f"[scorer] All models failed/truncated for chunk, last error: {last_err}")
         return []
 
-    # --- DEBUG: print the full response object to inspect its actual structure ---
-    print(f"[scorer] FULL RAW RESPONSE OBJECT (model={successful_model!r}):\n{response!r}\n---")
-
     raw = response.choices[0].message.content
-    print(f"[scorer] response.choices[0].message.content repr: {raw!r}")
     raw = (raw or "").strip()
     safe_raw = raw.encode("ascii", "replace").decode("ascii")
     print(f"[scorer] RAW LLM RESPONSE (model={successful_model!r}):\n{safe_raw}\n---")
@@ -163,7 +170,13 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
     # Strip any accidental markdown code fences the model might have added.
     raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.MULTILINE)
     raw = re.sub(r"\s*```$", "", raw, flags=re.MULTILINE)
+
+    # Qwen3 and other reasoning models wrap chain-of-thought in <think>...</think>
+    # before the actual JSON output. Remove it entirely.
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
+
     raw = raw.strip()
+
 
     try:
         clips = json.loads(raw)
