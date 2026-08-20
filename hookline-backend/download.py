@@ -1,22 +1,17 @@
 """
 download.py — Download a YouTube video and extract its audio.
 
-DASH SUPPORT: yt-dlp needs a JS runtime to solve YouTube's nsig token
-challenge embedded in DASH CDN URLs (bestvideo+bestaudio formats). We
-enable this by passing:
-  - js_runtimes = {"node": {}}          → use the installed Node.js runtime
-  - remote_components = {"ejs:github"}  → download the EJS nsig solver from
-                                           GitHub on first run (cached after)
-
-This is the Python-API equivalent of:
-  yt-dlp --js-runtimes node --remote-components ejs:github ...
-
-See: https://github.com/yt-dlp/yt-dlp/wiki/EJS
+nsig SETUP
+----------
+YouTube (as of 2026) requires the nsig token to be solved for DASH stream
+downloads. We use Node.js at D:\\node.exe (not in system PATH, so the path is
+passed explicitly via ``js_runtimes``) to execute the player's obfuscated
+signature function. The ``yt-dlp-ejs`` Python package (installed via pip)
+provides a native EJS solver as a fallback.
 
 For 403 on sign-in-only / age-restricted videos: export cookies.txt from
 Chrome/Firefox using "Get cookies.txt LOCALLY" → place at
-hookline-backend/cookies.txt. Do NOT use cookiesfrombrowser — Chrome 127+
-uses app-bound DPAPI encryption that yt-dlp cannot read outside the browser.
+hookline-backend/cookies.txt.
 """
 
 import subprocess
@@ -74,16 +69,20 @@ def download_video(
         "format": fmt,
         "outtmpl": str(video_path),
         "merge_output_format": "mp4",
-        "quiet": True,
-        "no_warnings": True,
-        # Solve YouTube's nsig token challenge so DASH streams don't 403.
-        # Equivalent to CLI: --js-runtimes node --remote-components ejs:github
-        "js_runtimes": {"deno": {"path": None}, "node": {"path": None}},
-        "remote_components": ["ejs:github"],
+        "quiet": False,        # show download progress in backend logs
+        "no_warnings": False,
+        # Node.js path — D:\node.exe is not in system PATH so we pass it
+        # explicitly. Required for nsig token solving (JS challenge).
+        # NOTE: the Python SDK does NOT load yt-dlp's global config.txt, so
+        # these options must live here rather than in %APPDATA%\yt-dlp\config.
+        "js_runtimes": {"node": {"path": r"D:\node.exe"}},
         # Retry on transient network errors.
         "retries": 3,
         "extractor_retries": 3,
         "fragment_retries": 3,
+        # Fetch in 10 MB chunks — each chunk is a fresh HTTP request which
+        # avoids 403s from signed CDN URLs expiring mid-stream.
+        "http_chunk_size": 10485760,  # 10 MB
     }
 
     # Use cookies.txt if present — required for age-restricted / sign-in-only

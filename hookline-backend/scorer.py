@@ -59,7 +59,14 @@ _RETRY_DELAY = 5  # seconds, doubles each attempt
 _TOP_CLIPS_MIN = 3
 _TOP_CLIPS_MAX = 6
 
-_MODELS = ["openai/gpt-oss-120b", "groq/compound-mini", "qwen/qwen3.6-27b"]
+# Model IDs confirmed live from groq.models.list() on 2026-08-19.
+# Ordered: best quality first, fast fallback last.
+# Excludes: whisper/tts (canopylabs/orpheus-*), safeguard, prompt-guard, allam (Arabic-only).
+_MODELS = [
+    "openai/gpt-oss-120b",   # largest, highest quality
+    "qwen/qwen3.6-27b",      # strong fallback
+    "groq/compound-mini",    # fast lightweight fallback
+]
 
 
 # ---------------------------------------------------------------------------
@@ -113,9 +120,11 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
 
     last_err = None
     response = None
+    successful_model = None
 
     for model_name in _MODELS:
         for attempt in range(_MAX_RETRIES):
+            print(f"[scorer] Attempting API call with model={model_name!r} (attempt {attempt + 1}/{_MAX_RETRIES}) ...")
             try:
                 response = client.chat.completions.create(
                     model=model_name,
@@ -126,16 +135,15 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
                     temperature=0.3,
                     max_tokens=1024,
                 )
+                successful_model = model_name
+                print(f"[scorer] API call SUCCEEDED with model={model_name!r}")
                 break  # success with this model
             except Exception as exc:
                 last_err = exc
+                print(f"[scorer] API call EXCEPTION with model={model_name!r} (attempt {attempt + 1}/{_MAX_RETRIES}): {type(exc).__name__}: {exc}")
                 if attempt < _MAX_RETRIES - 1:
                     wait = _RETRY_DELAY * (2 ** attempt)
-                    print(
-                        f"[scorer] Groq error using {model_name} "
-                        f"(attempt {attempt + 1}/{_MAX_RETRIES}), "
-                        f"retrying in {wait}s: {exc}"
-                    )
+                    print(f"[scorer] Retrying in {wait}s ...")
                     time.sleep(wait)
         if response is not None:
             break
@@ -143,9 +151,14 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
         print(f"[scorer] All models failed for chunk, skipping: {last_err}")
         return []
 
-    raw = response.choices[0].message.content.strip()
+    # --- DEBUG: print the full response object to inspect its actual structure ---
+    print(f"[scorer] FULL RAW RESPONSE OBJECT (model={successful_model!r}):\n{response!r}\n---")
+
+    raw = response.choices[0].message.content
+    print(f"[scorer] response.choices[0].message.content repr: {raw!r}")
+    raw = (raw or "").strip()
     safe_raw = raw.encode("ascii", "replace").decode("ascii")
-    print(f"[scorer] RAW LLM RESPONSE:\n{safe_raw}\n---")
+    print(f"[scorer] RAW LLM RESPONSE (model={successful_model!r}):\n{safe_raw}\n---")
 
     # Strip any accidental markdown code fences the model might have added.
     raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.MULTILINE)
