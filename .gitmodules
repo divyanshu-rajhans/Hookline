@@ -1,0 +1,3 @@
+[submodule "hookline-frontend"]
+	path = hookline-frontend
+	url = https://github.com/divyanshu-rajhans/hookline-frontend
