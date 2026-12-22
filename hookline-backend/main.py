@@ -11,14 +11,17 @@ Without this middleware the browser will silently fail with "Failed to fetch"
 because Next.js runs on a different origin to FastAPI.
 """
 
+import logging
 import os
 import tempfile
 import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from httpx import RequestError
 from pydantic import BaseModel
 
 # Load .env before importing modules that read env vars at call time
@@ -26,6 +29,7 @@ load_dotenv()
 
 from clipper import cut_clip
 from download import download_video
+from exports import router as exports_router
 from scorer import score_clips
 from storage import save_job_status, upload_clip
 from transcribe import format_transcript_for_llm, transcribe_audio
@@ -35,6 +39,7 @@ from transcribe import format_transcript_for_llm, transcribe_audio
 # ---------------------------------------------------------------------------
 
 app = FastAPI(title="Hookline API", version="1.0.0")
+app.include_router(exports_router)
 
 _raw_origins = os.environ.get("CORS_ORIGINS", "http://localhost:3000")
 _allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
@@ -46,6 +51,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestError)
+async def storage_connection_error(request: Request, exc: RequestError) -> JSONResponse:
+    logging.getLogger(__name__).error("Storage connection failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": (
+                "Cannot connect to Supabase. Check that the project is active, "
+                "SUPABASE_URL is correct, and the backend has network access."
+            )
+        },
+    )
+
 
 # ---------------------------------------------------------------------------
 # Request / Response models
@@ -83,6 +103,22 @@ async def create_job(
     background_tasks.add_task(process_job, job_id, body.youtube_url, body.quality)
 
     return CreateJobResponse(job_id=job_id)
+
+
+@app.get("/jobs")
+async def list_jobs() -> list[dict]:
+    """Return the 20 most recent jobs for the history panel."""
+    from storage import _get_client
+
+    client = _get_client()
+    result = (
+        client.table("jobs")
+        .select("id, status, youtube_url, clips, created_at")
+        .order("created_at", desc=True)
+        .limit(20)
+        .execute()
+    )
+    return result.data
 
 
 @app.get("/jobs/{job_id}")
