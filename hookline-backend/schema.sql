@@ -13,3 +13,6 @@ create table if not exists jobs (
   error text,
   created_at timestamptz default now()
 );
+
+-- Upgrade jobs tables created before retry saved the selected quality.
+alter table jobs add column if not exists quality text not null default '720p';

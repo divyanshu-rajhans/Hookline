@@ -22,6 +22,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from httpx import RequestError
+from postgrest.exceptions import APIError
 from pydantic import BaseModel
 
 # Load .env before importing modules that read env vars at call time
@@ -81,6 +82,10 @@ class CreateJobResponse(BaseModel):
     job_id: str
 
 
+def _missing_job_quality(exc: APIError) -> bool:
+    return exc.code in {"42703", "PGRST204"} and "quality" in (exc.message or "").lower()
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -94,11 +99,13 @@ async def create_job(
     """Create a new processing job and start the pipeline in the background."""
     job_id = str(uuid.uuid4())
 
-    save_job_status(
-        job_id,
-        "queued",
-        {"youtube_url": body.youtube_url},
-    )
+    job_data = {"youtube_url": body.youtube_url}
+    try:
+        save_job_status(job_id, "queued", {**job_data, "quality": body.quality})
+    except APIError as exc:
+        if not _missing_job_quality(exc):
+            raise
+        save_job_status(job_id, "queued", job_data)
 
     background_tasks.add_task(process_job, job_id, body.youtube_url, body.quality)
 
@@ -111,14 +118,23 @@ async def list_jobs() -> list[dict]:
     from storage import _get_client
 
     client = _get_client()
-    result = (
-        client.table("jobs")
-        .select("id, status, youtube_url, clips, created_at")
-        .order("created_at", desc=True)
-        .limit(20)
-        .execute()
-    )
-    return result.data
+    fields = "id, status, youtube_url, clips, created_at"
+
+    def fetch_jobs(columns: str) -> list[dict]:
+        return (
+            client.table("jobs")
+            .select(columns)
+            .order("created_at", desc=True)
+            .limit(20)
+            .execute()
+        ).data
+
+    try:
+        return fetch_jobs(f"{fields}, quality")
+    except APIError as exc:
+        if not _missing_job_quality(exc):
+            raise
+        return fetch_jobs(fields)
 
 
 @app.get("/jobs/{job_id}")
