@@ -7,7 +7,10 @@ gives us the raw HTTP body so we can parse `segments` from the verbose_json
 payload ourselves.
 """
 
+import csv
 import os
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -36,6 +39,14 @@ def transcribe_audio(audio_path: Path) -> dict:
     if audio_path.stat().st_size == 0:
         raise ValueError(f"Extracted audio file is empty (0 bytes): {audio_path}")
 
+    with tempfile.TemporaryDirectory(prefix="hookline-transcribe-") as tmp:
+        return _transcribe_file(client, audio_path, Path(tmp), 0.0)
+
+
+def _transcribe_file(client: Groq, audio_path: Path, tmp: Path, offset: float) -> dict:
+    if audio_path.stat().st_size > 20_000_000:
+        return _transcribe_chunks(client, audio_path, tmp, offset)
+
     last_err = None
     data: dict | None = None
     models_to_try = ["whisper-large-v3-turbo", "whisper-large-v3"]
@@ -57,6 +68,10 @@ def transcribe_audio(audio_path: Path) -> dict:
                 break  # success
             except Exception as exc:
                 last_err = exc
+                if getattr(exc, "status_code", None) == 413:
+                    if audio_path.parent.name.startswith("chunks-"):
+                        raise RuntimeError("A compressed audio chunk exceeds the transcription provider's size limit") from exc
+                    return _transcribe_chunks(client, audio_path, tmp, offset)
                 if attempt < _MAX_RETRIES - 1:
                     wait = _RETRY_DELAY * (2 ** attempt)
                     print(
@@ -78,8 +93,8 @@ def transcribe_audio(audio_path: Path) -> dict:
     for seg in raw_segments:
         segments.append(
             {
-                "start": float(seg.get("start", 0)),
-                "end": float(seg.get("end", 0)),
+                "start": float(seg.get("start", 0)) + offset,
+                "end": float(seg.get("end", 0)) + offset,
                 "text": str(seg.get("text", "")).strip(),
             }
         )
@@ -88,6 +103,36 @@ def transcribe_audio(audio_path: Path) -> dict:
         "full_text": full_text,
         "segments": segments,
     }
+
+
+def _transcribe_chunks(client: Groq, audio_path: Path, tmp: Path, offset: float) -> dict:
+    """Compress and split long audio, keeping timestamps on the original timeline."""
+    with tempfile.TemporaryDirectory(dir=tmp, prefix="chunks-") as chunk_dir:
+        directory = Path(chunk_dir)
+        pattern = directory / "chunk_%05d.mp3"
+        segment_list = directory / "segments.csv"
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(audio_path), "-vn",
+             "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "segment",
+             "-segment_time", "600", "-reset_timestamps", "1",
+             "-segment_list", str(segment_list), "-segment_list_type", "csv", str(pattern)],
+            capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(f"Could not split audio for transcription: {result.stderr}")
+        with segment_list.open(newline="", encoding="utf-8") as listing:
+            chunks = [(directory / row[0], float(row[1])) for row in csv.reader(listing)]
+        if not chunks:
+            raise RuntimeError("Could not split audio for transcription: no chunks produced")
+        if len(chunks) == 1 and chunks[0][0].stat().st_size >= audio_path.stat().st_size:
+            raise RuntimeError("Audio is too large for the transcription provider even after compression")
+
+        texts, segments = [], []
+        for chunk, chunk_offset in chunks:
+            data = _transcribe_file(client, chunk, directory, offset + chunk_offset)
+            texts.append(data["full_text"].strip())
+            segments.extend(data["segments"])
+        return {"full_text": " ".join(text for text in texts if text), "segments": segments}
 
 
 def format_transcript_for_llm(segments: list[dict]) -> str:
