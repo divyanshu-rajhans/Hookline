@@ -15,6 +15,7 @@ import logging
 import os
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -174,7 +175,6 @@ def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
             save_job_status(job_id, "transcribing", {"youtube_url": youtube_url})
             transcript_data = transcribe_audio(audio_path)
             segments = transcript_data["segments"]
-            full_text = transcript_data["full_text"]
 
             # Derive video duration from last segment end time
             video_duration = segments[-1]["end"] if segments else 0.0
@@ -198,10 +198,7 @@ def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
             save_job_status(
                 job_id,
                 "clipping",
-                {
-                    "youtube_url": youtube_url,
-                    "transcript": transcript_data,
-                },
+                {"youtube_url": youtube_url},
             )
             clip_paths: list[tuple[int, Path, dict]] = []
             for i, clip in enumerate(scored_clips):
@@ -213,23 +210,21 @@ def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
             save_job_status(
                 job_id,
                 "uploading",
-                {
-                    "youtube_url": youtube_url,
-                    "transcript": transcript_data,
-                },
+                {"youtube_url": youtube_url},
             )
-            final_clips = []
-            for i, out_path, clip in clip_paths:
-                url = upload_clip(out_path, job_id, i)
-                final_clips.append(
-                    {
-                        "url": url,
-                        "start": clip["start"],
-                        "end": clip["end"],
-                        "score": clip["score"],
-                        "reason": clip["reason"],
-                    }
-                )
+
+            def upload_result(entry: tuple[int, Path, dict]) -> dict:
+                i, out_path, clip = entry
+                return {
+                    "url": upload_clip(out_path, job_id, i),
+                    "start": clip["start"],
+                    "end": clip["end"],
+                    "score": clip["score"],
+                    "reason": clip["reason"],
+                }
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                final_clips = list(executor.map(upload_result, clip_paths))
 
             # 6. Done
             save_job_status(
@@ -237,7 +232,6 @@ def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
                 "done",
                 {
                     "youtube_url": youtube_url,
-                    "transcript": transcript_data,
                     "clips": final_clips,
                 },
             )

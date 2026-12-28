@@ -7,7 +7,7 @@ Groq's free tier caps at 8 000 TPM. A full long-form transcript easily exceeds
 that in a single call. To stay within the limit we:
   1. Split the timestamped transcript lines into time-based chunks (default 5 min
      of video content each — empirically ~500-2500 tokens per chunk).
-  2. Run one scoring call per chunk with a 1.5 s inter-chunk delay.
+  2. Score up to two chunks at a time, spacing out request starts.
   3. Merge all candidate clips from all chunks, sort globally by score desc,
      deduplicate overlapping clips, and return the top 3-6 overall.
 """
@@ -16,6 +16,8 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 from groq import Groq
 
@@ -49,8 +51,9 @@ Format:
 # 8000 TPM free-tier cap).
 _CHUNK_SECONDS = 300  # 5 minutes
 
-# Inter-chunk pause to respect Groq's per-minute rate limits.
-_CHUNK_DELAY = 1.5  # seconds
+# Minimum spacing between starting chunks, even when their calls overlap.
+_CHUNK_START_INTERVAL = 1.5  # seconds
+_SCORING_WORKERS = 2
 
 _MAX_RETRIES = 3
 _RETRY_DELAY = 5  # seconds, doubles each attempt
@@ -152,6 +155,8 @@ def _call_llm(client: Groq, chunk_text: str, video_duration: float) -> list[dict
             except Exception as exc:
                 last_err = exc
                 print(f"[scorer] API call EXCEPTION with model={model_name!r} (attempt {attempt + 1}/{_MAX_RETRIES}): {type(exc).__name__}: {exc}")
+                if getattr(exc, "status_code", None) in {400, 404, 413, 422}:
+                    break  # A different model may accept the request.
                 if attempt < _MAX_RETRIES - 1:
                     wait = _RETRY_DELAY * (2 ** attempt)
                     print(f"[scorer] Retrying in {wait}s ...")
@@ -235,17 +240,26 @@ def score_clips(transcript_text: str, video_duration: float) -> list[dict]:
 
     print(f"[scorer] Transcript split into {len(chunks)} chunk(s) of ~{_CHUNK_SECONDS}s each.")
 
-    all_candidates: list[dict] = []
+    start_lock = Lock()
+    next_start = 0.0
 
-    for idx, chunk_text in enumerate(chunks):
-        print(f"[scorer] Scoring chunk {idx + 1}/{len(chunks)} ...")
+    def score_chunk(item: tuple[int, str]) -> list[dict]:
+        nonlocal next_start
+        idx, chunk_text = item
+        with start_lock:
+            delay = next_start - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            next_start = time.monotonic() + _CHUNK_START_INTERVAL
+        print(f"[scorer] Scoring chunk {idx}/{len(chunks)} ...")
         candidates = _call_llm(client, chunk_text, video_duration)
-        all_candidates.extend(candidates)
-        print(f"[scorer] Chunk {idx + 1} returned {len(candidates)} candidate(s).")
+        print(f"[scorer] Chunk {idx} returned {len(candidates)} candidate(s).")
+        return candidates
 
-        # Brief inter-chunk pause to avoid stacking up against TPM limits.
-        if idx < len(chunks) - 1:
-            time.sleep(_CHUNK_DELAY)
+    all_candidates: list[dict] = []
+    with ThreadPoolExecutor(max_workers=_SCORING_WORKERS) as executor:
+        for candidates in executor.map(score_chunk, enumerate(chunks, start=1)):
+            all_candidates.extend(candidates)
 
     if not all_candidates:
         raise RuntimeError("LLM returned zero valid clip candidates across all chunks.")

@@ -12,6 +12,7 @@ import os
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from groq import Groq
@@ -19,6 +20,7 @@ from groq import Groq
 
 _MAX_RETRIES = 3
 _RETRY_DELAY = 5  # seconds, doubles each attempt
+_TRANSCRIPTION_WORKERS = 2
 
 
 def transcribe_audio(audio_path: Path) -> dict:
@@ -72,6 +74,8 @@ def _transcribe_file(client: Groq, audio_path: Path, tmp: Path, offset: float) -
                     if audio_path.parent.name.startswith("chunks-"):
                         raise RuntimeError("A compressed audio chunk exceeds the transcription provider's size limit") from exc
                     return _transcribe_chunks(client, audio_path, tmp, offset)
+                if getattr(exc, "status_code", None) in {400, 404, 422}:
+                    break  # A different model may accept the request.
                 if attempt < _MAX_RETRIES - 1:
                     wait = _RETRY_DELAY * (2 ** attempt)
                     print(
@@ -127,11 +131,15 @@ def _transcribe_chunks(client: Groq, audio_path: Path, tmp: Path, offset: float)
         if len(chunks) == 1 and chunks[0][0].stat().st_size >= audio_path.stat().st_size:
             raise RuntimeError("Audio is too large for the transcription provider even after compression")
 
+        def transcribe_chunk(chunk: tuple[Path, float]) -> dict:
+            path, chunk_offset = chunk
+            return _transcribe_file(client, path, directory, offset + chunk_offset)
+
         texts, segments = [], []
-        for chunk, chunk_offset in chunks:
-            data = _transcribe_file(client, chunk, directory, offset + chunk_offset)
-            texts.append(data["full_text"].strip())
-            segments.extend(data["segments"])
+        with ThreadPoolExecutor(max_workers=_TRANSCRIPTION_WORKERS) as executor:
+            for data in executor.map(transcribe_chunk, chunks):
+                texts.append(data["full_text"].strip())
+                segments.extend(data["segments"])
         return {"full_text": " ".join(text for text in texts if text), "segments": segments}
 
 
