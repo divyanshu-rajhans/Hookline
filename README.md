@@ -2,6 +2,8 @@
 
 Hookline turns long YouTube videos into short clips. Paste a video link, choose a quality, and Hookline transcribes the audio and ranks moments that could stand on their own. You can preview the results, trim a selection, and download it as an MP4.
 
+[Try the live demo](https://hookline-frontend-two.vercel.app/)
+
 ## How it works
 
 1. **Download.** The backend uses yt-dlp to fetch the video and FFmpeg to extract its audio.
@@ -106,6 +108,28 @@ Open <http://localhost:3000>. The frontend defaults to `http://127.0.0.1:8000` f
 2. From the repository root, run [start-hookline.ps1](start-hookline.ps1). It starts FastAPI on port 8000 and opens ngrok in a second window. Copy the HTTPS forwarding URL and leave both windows open.
 3. In Vercel, import the `hookline-frontend` repository on `master`, select the **Next.js** preset, and set the root directory to `.`. Set the server-side Production variable `API_URL` to the HTTPS forwarding URL. Keep the job password, Groq key, and Supabase service role key in the backend `.env`.
 4. Deploy and test in order: **History**, **one short public video**, **Download MP4**, then **Trim clip**. The frontend streams export downloads so large clips do not have to fit in a buffered Vercel Function response.
+
+### Restart the Windows backend after an update
+
+If ngrok is already running, leave it open and restart only Uvicorn to pick up backend changes, such as the free-trial limits.
+
+1. Wait for any active jobs to finish, then press **Ctrl+C** in the Uvicorn window.
+2. From the Hookline repository root, open PowerShell and run:
+
+   ```powershell
+   cd hookline-backend
+   .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+   ```
+
+3. Leave the new Uvicorn window running. Open the Vercel site, check **History**, and try a short public video. A browser with unused trials can start a job without a password while the shared daily allowance remains available.
+
+If both Uvicorn and ngrok are stopped, start them together from the repository root:
+
+```powershell
+.\start-hookline.ps1
+```
+
+If ngrok gives you a different HTTPS address, update `API_URL` in Vercel and redeploy the frontend.
 
 ## Troubleshooting
 
