@@ -63,7 +63,7 @@ CORS_ORIGINS=http://localhost:3000
 
 Keep `.env` and any YouTube `cookies.txt` files private. The Supabase service role key belongs in the backend only.
 
-Choose a long, random ASCII password for `HOOKLINE_JOB_PASSWORD`, then enter it in the app's **Job password** field. FastAPI checks it for every new job and retry, including requests made directly to the backend. If it is unset, job creation is disabled. History remains readable without the password.
+Choose a long, random ASCII password for `HOOKLINE_JOB_PASSWORD`, then enter it when the app prompts you to start or retry a job. The page keeps an accepted password in memory until you reload it. FastAPI checks it for every new job and retry, including requests made directly to the backend. If it is unset, job creation is disabled. History remains readable without the password.
 
 The download configuration in [download.py](hookline-backend/download.py) points yt-dlp to `D:\node.exe`. If Node is installed elsewhere, update `js_runtimes` to point to your Node executable. Use `where.exe node` on Windows or `command -v node` on macOS or Linux to find it.
 
