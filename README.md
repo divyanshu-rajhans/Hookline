@@ -8,7 +8,13 @@ Hookline turns long YouTube videos into short clips. Paste a video link, choose 
 2. **Transcribe and score.** Groq Whisper generates a timestamped transcript. A Groq chat model looks for strong openings and self-contained moments, then Hookline ranks the candidates and removes heavily overlapping clips.
 3. **Export.** FFmpeg cuts the selected moments into H.264/AAC MP4s. Supabase stores the job history and hosts the generated clips.
 
-Long recordings are processed in chunks. The app shows elapsed time while a job runs and lets you retry failed jobs from History.
+Long recordings are processed in chunks, with transcription, scoring, and uploads running in parallel where possible. The progress bar shows elapsed time, and the results show the total run time. Click a clip to enlarge the entire card over a blurred background. You can download the original MP4, preview and export a trim, or retry a failed job from History.
+
+## Free trials and job password
+
+- Each browser gets **two free jobs**. The password prompt appears when the browser has used both or when the shared limit of **six free jobs per UTC day** is reached.
+- FastAPI enforces the limits and records a trial only when it queues a job. The counts are stored on the Windows backend in a local SQLite database and survive restarts.
+- An accepted password stays in memory until you reload. Password-protected jobs do not use the free quota. Free jobs accept single public YouTube video links and use no local sign-in cookies. History and generated clips can be opened without a password.
 
 ## Tech stack
 
@@ -18,7 +24,7 @@ Long recordings are processed in chunks. The app shows elapsed time while a job 
 | Backend | Python, FastAPI, Uvicorn |
 | Video and audio | yt-dlp, FFmpeg, ffprobe |
 | AI | Groq API, Whisper Large V3 Turbo with a Large V3 fallback, Groq chat models for scoring |
-| Database and file storage | Supabase Postgres and Supabase Storage |
+| Database and file storage | Supabase Postgres and Supabase Storage, plus local SQLite for trial counts |
 
 ## Run locally
 
@@ -63,7 +69,7 @@ CORS_ORIGINS=http://localhost:3000
 
 Keep `.env` and any YouTube `cookies.txt` files private. The Supabase service role key belongs in the backend only.
 
-Choose a long, random ASCII password for `HOOKLINE_JOB_PASSWORD`, then enter it when the app prompts you to start or retry a job. The page keeps an accepted password in memory until you reload it. FastAPI checks it for every new job and retry, including requests made directly to the backend. If it is unset, job creation is disabled. History remains readable without the password.
+Choose a long, random ASCII password for `HOOKLINE_JOB_PASSWORD`. The backend disables job creation until a password is configured.
 
 The download configuration in [download.py](hookline-backend/download.py) points yt-dlp to `D:\node.exe`. If Node is installed elsewhere, update `js_runtimes` to point to your Node executable. Use `where.exe node` on Windows or `command -v node` on macOS or Linux to find it.
 
@@ -87,14 +93,19 @@ npm run dev
 
 Open <http://localhost:3000>. The frontend defaults to `http://127.0.0.1:8000` for the backend. If the backend runs elsewhere, set `API_URL` in `hookline-frontend/.env.local` and restart Next.js.
 
-To run the backend on Windows with ngrok, install ngrok and add your authtoken locally, then run [start-hookline.ps1](start-hookline.ps1) from the repository root. For Vercel, import the `hookline-frontend` repository as a Next.js project and set its server-side `API_URL` to the HTTPS forwarding address. Keep your Groq key, Supabase service role key, and job password on the backend.
-
 ### 5. Make your first clip
 
 1. Paste a YouTube video URL and choose the clip quality.
 2. Select **Find Clips**. Start with a short public video to check that your setup works.
 3. Click a result card to open it. Choose **Download MP4** or **Trim clip** to preview and export a shorter selection.
 4. Open **History** to return to previous jobs or retry a failed one.
+
+## Deploy the frontend on Vercel
+
+1. On Windows, install ngrok and add your own token with `ngrok config add-authtoken "<YOUR_AUTHTOKEN>"`. Keep the token private.
+2. From the repository root, run [start-hookline.ps1](start-hookline.ps1). It starts FastAPI on port 8000 and opens ngrok in a second window. Copy the HTTPS forwarding URL and leave both windows open.
+3. In Vercel, import the `hookline-frontend` repository on `master`, select the **Next.js** preset, and set the root directory to `.`. Set the server-side Production variable `API_URL` to the HTTPS forwarding URL. Keep the job password, Groq key, and Supabase service role key in the backend `.env`.
+4. Deploy and test in order: **History**, **one short public video**, **Download MP4**, then **Trim clip**. The frontend streams export downloads so large clips do not have to fit in a buffered Vercel Function response.
 
 ## Troubleshooting
 

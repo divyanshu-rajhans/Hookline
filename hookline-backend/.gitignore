@@ -6,6 +6,9 @@
 # YouTube cookies — export from browser, never commit
 cookies.txt
 
+# Local trial quota database
+.hookline-trials.sqlite3*
+
 # Python cache
 __pycache__/
 *.py[cod]

@@ -13,11 +13,14 @@ because Next.js runs on a different origin to FastAPI.
 
 import logging
 import os
+import re
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from hmac import compare_digest
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
@@ -25,7 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from httpx import RequestError
 from postgrest.exceptions import APIError
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 # Load .env before importing modules that read env vars at call time
 load_dotenv()
@@ -36,6 +39,7 @@ from exports import router as exports_router
 from scorer import score_clips
 from storage import save_job_status, upload_clip
 from transcribe import format_transcript_for_llm, transcribe_audio
+from trials import free_job_trial
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -79,6 +83,24 @@ class CreateJobRequest(BaseModel):
     youtube_url: str
     quality: str = "720p"  # one of: 360p, 480p, 720p, 1080p, best
 
+    @field_validator("youtube_url")
+    @classmethod
+    def single_youtube_video(cls, value: str) -> str:
+        url = urlsplit(value.strip())
+        host = url.netloc.lower()
+        video_id = ""
+        if url.scheme in {"http", "https"}:
+            if host == "youtu.be":
+                video_id = url.path.removeprefix("/")
+            elif host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
+                if url.path == "/watch":
+                    video_id = parse_qs(url.query).get("v", [""])[0]
+                elif url.path.startswith(("/shorts/", "/live/")):
+                    video_id = url.path.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise ValueError("Enter a link to a single YouTube video.")
+        return f"https://www.youtube.com/watch?v={video_id}"
+
 
 class CreateJobResponse(BaseModel):
     job_id: str
@@ -94,31 +116,40 @@ def _missing_job_quality(exc: APIError) -> bool:
 
 
 @app.post("/jobs", response_model=CreateJobResponse, status_code=202)
-async def create_job(
+def create_job(
     body: CreateJobRequest,
     background_tasks: BackgroundTasks,
     x_hookline_job_password: str | None = Header(default=None),
+    x_hookline_trial_visitor: uuid.UUID | None = Header(default=None),
 ) -> CreateJobResponse:
     """Create a new processing job and start the pipeline in the background."""
     expected = os.environ.get("HOOKLINE_JOB_PASSWORD")
     if not expected:
         raise HTTPException(status_code=503, detail="Job creation is disabled until a job password is configured.")
-    if x_hookline_job_password is None or not compare_digest(
-        x_hookline_job_password.encode("utf-8"), expected.encode("utf-8")
-    ):
+    if x_hookline_job_password is not None:
+        if not compare_digest(x_hookline_job_password.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=403, detail="Enter the correct job password to create or retry a job.")
+        allowance = nullcontext()
+    elif x_hookline_trial_visitor is not None:
+        allowance = free_job_trial(x_hookline_trial_visitor)
+    else:
         raise HTTPException(status_code=403, detail="Enter the correct job password to create or retry a job.")
 
     job_id = str(uuid.uuid4())
 
     job_data = {"youtube_url": body.youtube_url}
-    try:
-        save_job_status(job_id, "queued", {**job_data, "quality": body.quality})
-    except APIError as exc:
-        if not _missing_job_quality(exc):
-            raise
-        save_job_status(job_id, "queued", job_data)
+    with allowance:
+        try:
+            save_job_status(job_id, "queued", {**job_data, "quality": body.quality})
+        except APIError as exc:
+            if not _missing_job_quality(exc):
+                raise
+            save_job_status(job_id, "queued", job_data)
 
-    background_tasks.add_task(process_job, job_id, body.youtube_url, body.quality)
+    background_tasks.add_task(
+        process_job, job_id, body.youtube_url, body.quality,
+        allow_cookies=x_hookline_job_password is not None,
+    )
 
     return CreateJobResponse(job_id=job_id)
 
@@ -167,7 +198,7 @@ async def get_job(job_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
+def process_job(job_id: str, youtube_url: str, quality: str = "720p", *, allow_cookies: bool = True) -> None:
     """Run the full Hookline pipeline for a single job.
 
     Runs inside a temporary directory that is cleaned up automatically on exit.
@@ -179,7 +210,7 @@ def process_job(job_id: str, youtube_url: str, quality: str = "720p") -> None:
         try:
             # 1. Download
             save_job_status(job_id, "downloading", {"youtube_url": youtube_url})
-            video_path, audio_path = download_video(youtube_url, tmp, quality)
+            video_path, audio_path = download_video(youtube_url, tmp, quality, allow_cookies=allow_cookies)
 
             # 2. Transcribe
             save_job_status(job_id, "transcribing", {"youtube_url": youtube_url})

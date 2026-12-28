@@ -43,6 +43,8 @@ def download_video(
     youtube_url: str,
     out_dir: Path,
     quality: str = "720p",
+    *,
+    allow_cookies: bool = True,
 ) -> tuple[Path, Path]:
     """Download a YouTube video and extract MP3 audio from it.
 
@@ -51,6 +53,7 @@ def download_video(
         out_dir: Directory where both the video and audio files will be saved.
         quality: One of '360p', '480p', '720p', '1080p', 'best'.
                  Defaults to '720p' if omitted or unrecognised.
+        allow_cookies: Whether to use the local YouTube login cookies.
 
     Returns:
         A tuple of (video_path, audio_path).
@@ -69,6 +72,7 @@ def download_video(
         "format": fmt,
         "outtmpl": str(video_path),
         "merge_output_format": "mp4",
+        "noplaylist": True,
         "quiet": False,        # show download progress in backend logs
         "no_warnings": False,
         # Node.js path — D:\node.exe is not in system PATH so we pass it
@@ -89,7 +93,7 @@ def download_video(
     # videos. NOTE: cookiesfrombrowser is intentionally NOT used — Chrome 127+
     # uses app-bound DPAPI encryption that yt-dlp cannot decrypt outside the
     # browser process.
-    if _cookies_path.exists():
+    if allow_cookies and _cookies_path.exists():
         ydl_opts["cookiefile"] = str(_cookies_path)
 
     print("YDL OPTS:", ydl_opts)
