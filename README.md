@@ -54,6 +54,7 @@ Fill in `hookline-backend/.env`:
 
 ```dotenv
 GROQ_API_KEY=your-groq-api-key
+HOOKLINE_JOB_PASSWORD=replace-with-a-long-random-password
 SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_SERVICE_KEY=your-supabase-service-role-key
 SUPABASE_CLIPS_BUCKET=clips
@@ -61,6 +62,8 @@ CORS_ORIGINS=http://localhost:3000
 ```
 
 Keep `.env` and any YouTube `cookies.txt` files private. The Supabase service role key belongs in the backend only.
+
+Choose a long, random ASCII password for `HOOKLINE_JOB_PASSWORD`, then enter it in the app's **Job password** field. FastAPI checks it for every new job and retry, including requests made directly to the backend. If it is unset, job creation is disabled. History remains readable without the password.
 
 The download configuration in [download.py](hookline-backend/download.py) points yt-dlp to `D:\node.exe`. If Node is installed elsewhere, update `js_runtimes` to point to your Node executable. Use `where.exe node` on Windows or `command -v node` on macOS or Linux to find it.
 
@@ -83,6 +86,8 @@ npm run dev
 ```
 
 Open <http://localhost:3000>. The frontend defaults to `http://127.0.0.1:8000` for the backend. If the backend runs elsewhere, set `API_URL` in `hookline-frontend/.env.local` and restart Next.js.
+
+To run the backend on Windows with ngrok, install ngrok and add your authtoken locally, then run [start-hookline.ps1](start-hookline.ps1) from the repository root. For Vercel, import the `hookline-frontend` repository as a Next.js project and set its server-side `API_URL` to the HTTPS forwarding address. Keep your Groq key, Supabase service role key, and job password on the backend.
 
 ### 5. Make your first clip
 

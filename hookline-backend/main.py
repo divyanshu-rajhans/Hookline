@@ -16,10 +16,11 @@ import os
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from hmac import compare_digest
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from httpx import RequestError
@@ -96,8 +97,17 @@ def _missing_job_quality(exc: APIError) -> bool:
 async def create_job(
     body: CreateJobRequest,
     background_tasks: BackgroundTasks,
+    x_hookline_job_password: str | None = Header(default=None),
 ) -> CreateJobResponse:
     """Create a new processing job and start the pipeline in the background."""
+    expected = os.environ.get("HOOKLINE_JOB_PASSWORD")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Job creation is disabled until a job password is configured.")
+    if x_hookline_job_password is None or not compare_digest(
+        x_hookline_job_password.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(status_code=403, detail="Enter the correct job password to create or retry a job.")
+
     job_id = str(uuid.uuid4())
 
     job_data = {"youtube_url": body.youtube_url}
